@@ -1,0 +1,7 @@
+.env
+processed_sids.json
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
