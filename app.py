@@ -12,15 +12,21 @@ import requests
 import openai
 from dotenv import load_dotenv
 
+import drive_client
+
 load_dotenv()
 
 # ---------------------------------------------------------------------------
 # Config — all values from .env, never hardcoded
 # ---------------------------------------------------------------------------
-ACCOUNT_SID = os.environ["TWILIO_ACCOUNT_SID"]
-AUTH_TOKEN  = os.environ["TWILIO_AUTH_TOKEN"]
-TEAM_INBOX  = Path(os.environ["TEAM_INBOX_PATH"])
-SIDS_FILE   = Path(os.environ.get("PROCESSED_SIDS_PATH", "processed_sids.json"))
+ACCOUNT_SID     = os.environ["TWILIO_ACCOUNT_SID"]
+AUTH_TOKEN      = os.environ["TWILIO_AUTH_TOKEN"]
+DRIVE_FOLDER_ID = os.environ.get("DRIVE_TEAM_INBOX_FOLDER_ID")
+TEAM_INBOX      = Path(os.environ["TEAM_INBOX_PATH"]) if os.environ.get("TEAM_INBOX_PATH") else None
+SIDS_FILE       = Path(os.environ.get("PROCESSED_SIDS_PATH", "processed_sids.json"))
+
+if not DRIVE_FOLDER_ID and not TEAM_INBOX:
+    raise RuntimeError("Set DRIVE_TEAM_INBOX_FOLDER_ID or TEAM_INBOX_PATH — at least one delivery method required")
 
 openai_client = openai.OpenAI(api_key=os.environ["OPENAI_API_KEY"])
 
@@ -69,15 +75,19 @@ def sender_slug(sender: str) -> str:
     return sender.replace("whatsapp:", "").replace("+", "").strip()
 
 
-def inbox_path(sender: str) -> Path:
+def inbox_filename(sender: str) -> str:
     ts   = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H-%M")
     slug = sender_slug(sender)
-    return TEAM_INBOX / f"{ts}_whatsapp_{slug}.md"
+    return f"{ts}_whatsapp_{slug}.md"
 
 
-def write_md(path: Path, frontmatter: dict, body: str) -> None:
-    fm = "\n".join(f"{k}: {v}" for k, v in frontmatter.items())
-    path.write_text(f"---\n{fm}\n---\n\n{body}\n", encoding="utf-8")
+def write_md(filename: str, frontmatter: dict, body: str) -> None:
+    fm      = "\n".join(f"{k}: {v}" for k, v in frontmatter.items())
+    content = f"---\n{fm}\n---\n\n{body}\n"
+    if DRIVE_FOLDER_ID:
+        drive_client.write_file(filename, content, DRIVE_FOLDER_ID)
+    else:
+        (TEAM_INBOX / filename).write_text(content, encoding="utf-8")
 
 
 def transcribe_voice(media_url: str) -> str:
@@ -128,27 +138,27 @@ def webhook():
 
         if is_audio:
             transcript = transcribe_voice(request.form["MediaUrl0"])
-            path = inbox_path(sender)
-            write_md(path, {
+            filename = inbox_filename(sender)
+            write_md(filename, {
                 "source": "whatsapp",
                 "type": "voice-note",
                 "from": sender,
                 "timestamp": ts,
                 "twilio_sid": sid,
             }, transcript)
-            log.info("Voice note transcribed → %s", path)
+            log.info("Voice note transcribed → %s", filename)
 
         else:
             text = body if body else f"[{request.form.get('MediaContentType0', 'attachment')}]"
-            path = inbox_path(sender)
-            write_md(path, {
+            filename = inbox_filename(sender)
+            write_md(filename, {
                 "source": "whatsapp",
                 "type": "text",
                 "from": sender,
                 "timestamp": ts,
                 "twilio_sid": sid,
             }, text)
-            log.info("Text message → %s", path)
+            log.info("Text message → %s", filename)
 
         mark_sid(sid)
 
@@ -173,8 +183,10 @@ def health():
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    TEAM_INBOX.mkdir(parents=True, exist_ok=True)
+    if TEAM_INBOX:
+        TEAM_INBOX.mkdir(parents=True, exist_ok=True)
     port = int(os.environ.get("PORT", 5000))
     log.info("WhatsApp webhook listening on port %d", port)
-    log.info("Team Inbox → %s", TEAM_INBOX)
+    delivery = f"Drive folder {DRIVE_FOLDER_ID}" if DRIVE_FOLDER_ID else str(TEAM_INBOX)
+    log.info("Delivery → %s", delivery)
     app.run(host="0.0.0.0", port=port, debug=False)

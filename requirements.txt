@@ -3,3 +3,5 @@ twilio>=9.0,<10.0
 openai>=1.30,<2.0
 python-dotenv>=1.0,<2.0
 requests>=2.31,<3.0
+google-api-python-client>=2.100,<3.0
+google-auth>=2.20,<3.0
