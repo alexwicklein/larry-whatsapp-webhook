@@ -1,9 +1,8 @@
-import base64
-import json
 import os
 from io import BytesIO
 
-from google.oauth2.service_account import Credentials
+from google.oauth2.credentials import Credentials
+from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload
 
@@ -11,9 +10,15 @@ _SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
 
 def _service():
-    raw = os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]
-    info = json.loads(base64.b64decode(raw))
-    creds = Credentials.from_service_account_info(info, scopes=_SCOPES)
+    creds = Credentials(
+        token=None,
+        refresh_token=os.environ["GOOGLE_OAUTH_REFRESH_TOKEN"],
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=os.environ["GOOGLE_OAUTH_CLIENT_ID"],
+        client_secret=os.environ["GOOGLE_OAUTH_CLIENT_SECRET"],
+        scopes=_SCOPES,
+    )
+    creds.refresh(Request())
     return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
