@@ -36,3 +36,19 @@ def write_file(filename: str, content: str, folder_id: str) -> str:
         fields="id",
     ).execute()
     return file["id"]
+
+
+def write_binary_file(filename: str, content: bytes, mimetype: str, folder_id: str) -> str:
+    """Upload binary content (image, PDF, etc.) to the given Drive folder. Returns the file ID."""
+    media = MediaIoBaseUpload(
+        BytesIO(content),
+        mimetype=mimetype,
+        resumable=False,
+    )
+    metadata = {"name": filename, "parents": [folder_id]}
+    file = _service().files().create(
+        body=metadata,
+        media_body=media,
+        fields="id",
+    ).execute()
+    return file["id"]

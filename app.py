@@ -91,9 +91,20 @@ def write_md(filename: str, frontmatter: dict, body: str) -> None:
 
 
 def transcribe_voice(media_url: str) -> str:
-    resp = requests.get(media_url, auth=(ACCOUNT_SID, AUTH_TOKEN), timeout=60)
+    log.info("voice_download_start media_url_prefix=%s", media_url[:40])
+    try:
+        resp = requests.get(media_url, auth=(ACCOUNT_SID, AUTH_TOKEN), timeout=60)
+    except requests.exceptions.RequestException as exc:
+        log.error("voice_download_network_error exc=%s", exc)
+        raise
+    if not resp.ok:
+        log.error(
+            "voice_download_failed status=%s reason=%s body_prefix=%s",
+            resp.status_code, resp.reason, resp.text[:200],
+        )
     resp.raise_for_status()
-    ct  = resp.headers.get("Content-Type", "audio/ogg").split(";")[0]
+    ct  = resp.headers.get("Content-Type", "audio/ogg").split(";")[0].strip()
+    log.info("voice_download_ok content_type=%s bytes=%d", ct, len(resp.content))
     ext = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3",
            "audio/mp4": ".mp4", "audio/wav": ".wav"}.get(ct, ".ogg")
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
@@ -101,11 +112,46 @@ def transcribe_voice(media_url: str) -> str:
         tmp = Path(f.name)
     try:
         with tmp.open("rb") as audio:
-            return openai_client.audio.transcriptions.create(
+            transcript = openai_client.audio.transcriptions.create(
                 model="whisper-1", file=audio
             ).text
+        log.info("whisper_ok chars=%d", len(transcript))
+        return transcript
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _download_media(media_url: str, md_filename: str, content_type: str) -> str | None:
+    """
+    Download a Twilio media attachment (image or PDF) using Basic auth.
+    Saves as a companion file alongside the .md — same base name, appropriate extension.
+    Returns the companion filename or None if download/save fails. Never raises.
+    """
+    ct = content_type.split(";")[0].strip()
+    ext_map = {
+        "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
+        "image/gif": ".gif", "image/webp": ".webp",
+        "application/pdf": ".pdf",
+    }
+    ext = ext_map.get(ct, ".bin")
+    companion = md_filename.replace(".md", "") + ext
+    try:
+        resp = requests.get(media_url, auth=(ACCOUNT_SID, AUTH_TOKEN), timeout=60)
+        if not resp.ok:
+            log.error(
+                "media_download_failed ct=%s status=%s reason=%s",
+                ct, resp.status_code, resp.reason,
+            )
+            resp.raise_for_status()
+        log.info("media_download_ok ct=%s bytes=%d companion=%s", ct, len(resp.content), companion)
+        if DRIVE_FOLDER_ID:
+            drive_client.write_binary_file(companion, resp.content, ct, DRIVE_FOLDER_ID)
+        elif TEAM_INBOX:
+            (TEAM_INBOX / companion).write_bytes(resp.content)
+        return companion
+    except Exception as exc:
+        log.error("media_download_error companion=%s exc=%s", companion, exc)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -149,16 +195,31 @@ def webhook():
             log.info("Voice note transcribed → %s", filename)
 
         else:
-            text = body if body else f"[{request.form.get('MediaContentType0', 'attachment')}]"
+            media_ct  = request.form.get("MediaContentType0", "") if num_media > 0 else ""
+            media_url0 = request.form.get("MediaUrl0", "")          if num_media > 0 else ""
+            is_image  = media_ct.startswith("image/")
+            is_pdf    = media_ct == "application/pdf"
+
+            text = body if body else (f"[{media_ct}]" if media_ct else "[attachment]")
+            msg_type = "image" if is_image else ("document" if is_pdf else "text")
             filename = inbox_filename(sender)
-            write_md(filename, {
-                "source": "whatsapp",
-                "type": "text",
-                "from": sender,
+
+            fm: dict = {
+                "source":    "whatsapp",
+                "type":      msg_type,
+                "from":      sender,
                 "timestamp": ts,
                 "twilio_sid": sid,
-            }, text)
-            log.info("Text message → %s", filename)
+            }
+            if (is_image or is_pdf) and media_url0:
+                fm["media_url"] = media_url0
+                companion = _download_media(media_url0, filename, media_ct)
+                if companion:
+                    fm["media_companion"] = companion
+                    log.info("media_companion_saved companion=%s", companion)
+
+            write_md(filename, fm, text)
+            log.info("%s message → %s", msg_type.title(), filename)
 
         mark_sid(sid)
 
