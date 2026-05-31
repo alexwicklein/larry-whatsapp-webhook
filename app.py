@@ -5,11 +5,12 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from audio_transcription import transcribe_cloud
+
 from flask import Flask, request, abort
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
 import requests
-import openai
 from dotenv import load_dotenv
 
 import drive_client
@@ -21,14 +22,13 @@ load_dotenv()
 # ---------------------------------------------------------------------------
 ACCOUNT_SID     = os.environ["TWILIO_ACCOUNT_SID"]
 AUTH_TOKEN      = os.environ["TWILIO_AUTH_TOKEN"]
+OPENAI_API_KEY  = os.environ["OPENAI_API_KEY"]
 DRIVE_FOLDER_ID = os.environ.get("DRIVE_TEAM_INBOX_FOLDER_ID")
 TEAM_INBOX      = Path(os.environ["TEAM_INBOX_PATH"]) if os.environ.get("TEAM_INBOX_PATH") else None
 SIDS_FILE       = Path(os.environ.get("PROCESSED_SIDS_PATH", "processed_sids.json"))
 
 if not DRIVE_FOLDER_ID and not TEAM_INBOX:
     raise RuntimeError("Set DRIVE_TEAM_INBOX_FOLDER_ID or TEAM_INBOX_PATH — at least one delivery method required")
-
-openai_client = openai.OpenAI(api_key=os.environ["OPENAI_API_KEY"])
 
 logging.basicConfig(
     level=logging.INFO,
@@ -111,10 +111,9 @@ def transcribe_voice(media_url: str) -> str:
         f.write(resp.content)
         tmp = Path(f.name)
     try:
-        with tmp.open("rb") as audio:
-            transcript = openai_client.audio.transcriptions.create(
-                model="whisper-1", file=audio
-            ).text
+        transcript = transcribe_cloud(tmp, OPENAI_API_KEY)
+        if transcript is None:
+            raise RuntimeError("Whisper transcription returned no result")
         log.info("whisper_ok chars=%d", len(transcript))
         return transcript
     finally:
