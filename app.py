@@ -1,10 +1,12 @@
 import os
+import sys
 import json
 import logging
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent.parent / 'tools'))
 from audio_transcription import transcribe_cloud
 
 from flask import Flask, request, abort
@@ -75,10 +77,11 @@ def sender_slug(sender: str) -> str:
     return sender.replace("whatsapp:", "").replace("+", "").strip()
 
 
-def inbox_filename(sender: str) -> str:
+def inbox_filename(sender: str, sid: str) -> str:
+    # The sid suffix keeps messages received in the same minute from sharing a name.
     ts   = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H-%M")
     slug = sender_slug(sender)
-    return f"{ts}_whatsapp_{slug}.md"
+    return f"{ts}_whatsapp_{slug}_{sid[-8:]}.md"
 
 
 def write_md(filename: str, frontmatter: dict, body: str) -> None:
@@ -183,7 +186,7 @@ def webhook():
 
         if is_audio:
             transcript = transcribe_voice(request.form["MediaUrl0"])
-            filename = inbox_filename(sender)
+            filename = inbox_filename(sender, sid)
             write_md(filename, {
                 "source": "whatsapp",
                 "type": "voice-note",
@@ -201,7 +204,7 @@ def webhook():
 
             text = body if body else (f"[{media_ct}]" if media_ct else "[attachment]")
             msg_type = "image" if is_image else ("document" if is_pdf else "text")
-            filename = inbox_filename(sender)
+            filename = inbox_filename(sender, sid)
 
             fm: dict = {
                 "source":    "whatsapp",
